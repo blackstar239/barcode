@@ -27,16 +27,29 @@ DEALINGS IN THE SOFTWARE.
 \****************************************************************************/
 
 if (realpath(__FILE__) == realpath($_SERVER['SCRIPT_FILENAME'])) {
+	$params = null;
 	if (isset($_POST['s']) && isset($_POST['d'])) {
-		$generator = new barcode_generator();
-		$format = (isset($_POST['f']) ? $_POST['f'] : 'png');
-		$generator->output_image($format, $_POST['s'], $_POST['d'], $_POST);
-		exit(0);
+		$params = $_POST;
+	} elseif (isset($_GET['s']) && isset($_GET['d'])) {
+		$params = $_GET;
 	}
-	if (isset($_GET['s']) && isset($_GET['d'])) {
+	if ($params !== null) {
+		if (
+			!is_string($params['s']) || !is_string($params['d']) ||
+			strlen($params['d']) > 2048
+		) {
+			header('HTTP/1.1 400 Bad Request');
+			header('Content-Type: text/plain; charset=utf-8');
+			echo 'Bad Request';
+			exit(0);
+		}
+		$options = array();
+		foreach ($params as $key => $value) {
+			if (is_scalar($value)) $options[$key] = $value;
+		}
 		$generator = new barcode_generator();
-		$format = (isset($_GET['f']) ? $_GET['f'] : 'png');
-		$generator->output_image($format, $_GET['s'], $_GET['d'], $_GET);
+		$format = (isset($options['f']) ? (string)$options['f'] : 'png');
+		$generator->output_image($format, $options['s'], $options['d'], $options);
 		exit(0);
 	}
 }
@@ -44,27 +57,33 @@ if (realpath(__FILE__) == realpath($_SERVER['SCRIPT_FILENAME'])) {
 class barcode_generator {
 
 	public function output_image($format, $symbology, $data, $options) {
+		header('X-Content-Type-Options: nosniff');
+		header('Referrer-Policy: no-referrer');
 		switch (strtolower(preg_replace('/[^A-Za-z0-9]/', '', $format))) {
 			case 'png':
 				header('Content-Type: image/png');
+				header("Content-Security-Policy: default-src 'none'");
 				$image = $this->render_image($symbology, $data, $options);
 				imagepng($image);
 				imagedestroy($image);
 				break;
 			case 'gif':
 				header('Content-Type: image/gif');
+				header("Content-Security-Policy: default-src 'none'");
 				$image = $this->render_image($symbology, $data, $options);
 				imagegif($image);
 				imagedestroy($image);
 				break;
 			case 'jpg': case 'jpe': case 'jpeg':
 				header('Content-Type: image/jpeg');
+				header("Content-Security-Policy: default-src 'none'");
 				$image = $this->render_image($symbology, $data, $options);
 				imagejpeg($image);
 				imagedestroy($image);
 				break;
 			case 'svg':
 				header('Content-Type: image/svg+xml');
+				header("Content-Security-Policy: default-src 'none'; sandbox");
 				echo $this->render_svg($symbology, $data, $options);
 				break;
 		}
@@ -110,7 +129,7 @@ class barcode_generator {
 		if ($bgcolor) {
 			$svg .= '<rect x="0" y="0"';
 			$svg .= ' width="' . $width . '" height="' . $height . '"';
-			$svg .= ' fill="' . htmlspecialchars($bgcolor) . '"/>';
+			$svg .= ' fill="' . htmlspecialchars((string)$bgcolor, ENT_QUOTES, 'UTF-8') . '"/>';
 		}
 		$colors = array(
 			(isset($options['cs']) ? $options['cs'] : ''),
@@ -133,39 +152,57 @@ class barcode_generator {
 
 	/* - - - - INTERNAL FUNCTIONS - - - - */
 
+	private function option_int($options, $key, $default, $min, $max) {
+		if (!isset($options[$key]) || !is_scalar($options[$key])) return $default;
+		$value = (int)$options[$key];
+		if ($value < $min) $value = $min;
+		if ($value > $max) $value = $max;
+		return $value;
+	}
+
+	private function option_float($options, $key, $default, $min, $max) {
+		if (!isset($options[$key]) || !is_scalar($options[$key])) return $default;
+		$value = (float)$options[$key];
+		if (!is_finite($value)) return $default;
+		if ($value < $min) $value = $min;
+		if ($value > $max) $value = $max;
+		return $value;
+	}
+
 	private function encode_and_calculate_size($symbology, $data, $options) {
 		$code = $this->dispatch_encode($symbology, $data, $options);
 		$widths = array(
-			(isset($options['wq']) ? (int)$options['wq'] : 1),
-			(isset($options['wm']) ? (int)$options['wm'] : 1),
-			(isset($options['ww']) ? (int)$options['ww'] : 3),
-			(isset($options['wn']) ? (int)$options['wn'] : 1),
-			(isset($options['w4']) ? (int)$options['w4'] : 1),
-			(isset($options['w5']) ? (int)$options['w5'] : 1),
-			(isset($options['w6']) ? (int)$options['w6'] : 1),
-			(isset($options['w7']) ? (int)$options['w7'] : 1),
-			(isset($options['w8']) ? (int)$options['w8'] : 1),
-			(isset($options['w9']) ? (int)$options['w9'] : 1),
+			$this->option_int($options, 'wq', 1, 0, 64),
+			$this->option_int($options, 'wm', 1, 1, 64),
+			$this->option_int($options, 'ww', 3, 1, 64),
+			$this->option_int($options, 'wn', 1, 1, 64),
+			$this->option_int($options, 'w4', 1, 1, 64),
+			$this->option_int($options, 'w5', 1, 1, 64),
+			$this->option_int($options, 'w6', 1, 1, 64),
+			$this->option_int($options, 'w7', 1, 1, 64),
+			$this->option_int($options, 'w8', 1, 1, 64),
+			$this->option_int($options, 'w9', 1, 1, 64),
 		);
 		$size = $this->dispatch_calculate_size($code, $widths, $options);
 		$dscale = ($code && isset($code['g']) && $code['g'] == 'm') ? 4 : 1;
-		$scale = (isset($options['sf']) ? (float)$options['sf'] : $dscale);
-		$scalex = (isset($options['sx']) ? (float)$options['sx'] : $scale);
-		$scaley = (isset($options['sy']) ? (float)$options['sy'] : $scale);
+		$scale = $this->option_float($options, 'sf', $dscale, 0.1, 16);
+		$scalex = $this->option_float($options, 'sx', $scale, 0.1, 16);
+		$scaley = $this->option_float($options, 'sy', $scale, 0.1, 16);
 		$dpadding = ($code && isset($code['g']) && $code['g'] == 'm') ? 0 : 10;
-		$padding = (isset($options['p']) ? (int)$options['p'] : $dpadding);
-		$vert = (isset($options['pv']) ? (int)$options['pv'] : $padding);
-		$horiz = (isset($options['ph']) ? (int)$options['ph'] : $padding);
-		$top = (isset($options['pt']) ? (int)$options['pt'] : $vert);
-		$left = (isset($options['pl']) ? (int)$options['pl'] : $horiz);
-		$right = (isset($options['pr']) ? (int)$options['pr'] : $horiz);
-		$bottom = (isset($options['pb']) ? (int)$options['pb'] : $vert);
+		$padding = $this->option_int($options, 'p', $dpadding, 0, 200);
+		$vert = $this->option_int($options, 'pv', $padding, 0, 200);
+		$horiz = $this->option_int($options, 'ph', $padding, 0, 200);
+		$top = $this->option_int($options, 'pt', $vert, 0, 200);
+		$left = $this->option_int($options, 'pl', $horiz, 0, 200);
+		$right = $this->option_int($options, 'pr', $horiz, 0, 200);
+		$bottom = $this->option_int($options, 'pb', $vert, 0, 200);
 		$dwidth = ceil($size[0] * $scalex) + $left + $right;
 		$dheight = ceil($size[1] * $scaley) + $top + $bottom;
-		$iwidth = (isset($options['w']) ? (int)$options['w'] : $dwidth);
-		$iheight = (isset($options['h']) ? (int)$options['h'] : $dheight);
-		$swidth = $iwidth - $left - $right;
-		$sheight = $iheight - $top - $bottom;
+		$maxdim = 2048;
+		$iwidth = isset($options['w']) ? $this->option_int($options, 'w', 1, 1, $maxdim) : min($maxdim, max(1, (int)$dwidth));
+		$iheight = isset($options['h']) ? $this->option_int($options, 'h', 1, 1, $maxdim) : min($maxdim, max(1, (int)$dheight));
+		$swidth = max(0, $iwidth - $left - $right);
+		$sheight = max(0, $iheight - $top - $bottom);
 		return array(
 			$code, $widths, $iwidth, $iheight,
 			$left, $top, $swidth, $sheight
@@ -326,9 +363,9 @@ class barcode_generator {
 	private function linear_render_image(
 		$image, $code, $x, $y, $w, $h, $colors, $widths, $options
 	) {
-		$textheight = (isset($options['th']) ? (int)$options['th'] : 10);
-		$textsize = (isset($options['ts']) ? (int)$options['ts'] : 1);
-		$textcolor = (isset($options['tc']) ? $options['tc'] : '000');
+		$textheight = $this->option_int($options, 'th', 10, 0, 1000);
+		$textsize = $this->option_int($options, 'ts', 1, 1, 5);
+		$textcolor = (isset($options['tc']) && is_scalar($options['tc']) ? (string)$options['tc'] : '000');
 		$textcolor = $this->allocate_color($image, $textcolor);
 		$width = 0;
 		foreach ($code['b'] as $block) {
@@ -376,10 +413,10 @@ class barcode_generator {
 	private function linear_render_svg(
 		$code, $x, $y, $w, $h, $colors, $widths, $options
 	) {
-		$textheight = (isset($options['th']) ? (int)$options['th'] : 10);
-		$textfont = (isset($options['tf']) ? $options['tf'] : 'monospace');
-		$textsize = (isset($options['ts']) ? (int)$options['ts'] : 10);
-		$textcolor = (isset($options['tc']) ? $options['tc'] : 'black');
+		$textheight = $this->option_int($options, 'th', 10, 0, 1000);
+		$textfont = (isset($options['tf']) && is_scalar($options['tf']) ? (string)$options['tf'] : 'monospace');
+		$textsize = $this->option_int($options, 'ts', 10, 1, 200);
+		$textcolor = (isset($options['tc']) && is_scalar($options['tc']) ? (string)$options['tc'] : 'black');
 		$width = 0;
 		foreach ($code['b'] as $block) {
 			foreach ($block['m'] as $module) {
@@ -414,7 +451,7 @@ class barcode_generator {
 			$svg .= '<g>';
 			$mx = $x;
 			foreach ($block['m'] as $module) {
-				$mc = htmlspecialchars($colors[$module[0]]);
+				$mc = htmlspecialchars((string)$colors[$module[0]], ENT_QUOTES, 'UTF-8');
 				$mw = $module[1] * $widths[$module[2]];
 				if ($mc) {
 					$svg .= '<rect';
@@ -430,10 +467,10 @@ class barcode_generator {
 				$svg .= '<text';
 				$svg .= ' x="' . $lx . '" y="' . $ly . '"';
 				$svg .= ' text-anchor="middle"';
-				$svg .= ' font-family="'.htmlspecialchars($textfont).'"';
-				$svg .= ' font-size="'.htmlspecialchars($textsize).'"';
-				$svg .= ' fill="'.htmlspecialchars($textcolor).'">';
-				$svg .= htmlspecialchars($label);
+				$svg .= ' font-family="'.htmlspecialchars($textfont, ENT_QUOTES, 'UTF-8').'"';
+				$svg .= ' font-size="'.htmlspecialchars((string)$textsize, ENT_QUOTES, 'UTF-8').'"';
+				$svg .= ' fill="'.htmlspecialchars($textcolor, ENT_QUOTES, 'UTF-8').'">';
+				$svg .= htmlspecialchars($label, ENT_QUOTES, 'UTF-8');
 				$svg .= '</text>';
 			}
 			$svg .= '</g>';
@@ -461,8 +498,8 @@ class barcode_generator {
 	private function matrix_render_image(
 		$image, $code, $x, $y, $w, $h, $colors, $widths, $options
 	) {
-		$shape = (isset($options['ms']) ? strtolower($options['ms']) : '');
-		$density = (isset($options['md']) ? (float)$options['md'] : 1);
+		$shape = (isset($options['ms']) && is_scalar($options['ms']) ? strtolower((string)$options['ms']) : '');
+		$density = $this->option_float($options, 'md', 1, 0, 1);
 		list($width, $height) = $this->matrix_calculate_size($code, $widths);
 		if ($width && $height) {
 			$scale = min($w / $width, $h / $height);
@@ -492,8 +529,8 @@ class barcode_generator {
 	private function matrix_render_svg(
 		$code, $x, $y, $w, $h, $colors, $widths, $options
 	) {
-		$shape = (isset($options['ms']) ? strtolower($options['ms']) : '');
-		$density = (isset($options['md']) ? (float)$options['md'] : 1);
+		$shape = (isset($options['ms']) && is_scalar($options['ms']) ? strtolower((string)$options['ms']) : '');
+		$density = $this->option_float($options, 'md', 1, 0, 1);
 		list($width, $height) = $this->matrix_calculate_size($code, $widths);
 		if ($width && $height) {
 			$scale = min($w / $width, $h / $height);
@@ -515,7 +552,7 @@ class barcode_generator {
 			$y1 = $y + $by * $wh;
 			foreach ($row as $bx => $color) {
 				$x1 = $x + $bx * $wh;
-				$mc = $colors[$color];
+				$mc = htmlspecialchars((string)$colors[$color], ENT_QUOTES, 'UTF-8');
 				if ($mc) {
 					$svg .= $this->matrix_dot_svg(
 						$x1, $y1, $wh, $wh, $mc, $shape, $density
@@ -1761,7 +1798,6 @@ class barcode_generator {
 		if ($mode == 3) $max_chars <<= 1;
 		$data = substr($data, 0, $max_chars);
 		/* Convert from character level to bit level. */
-		error_log($mode, 0);
 		switch ($mode) {
 			case 0:
 				$code = $this->qr_encode_numeric($data, $version_group, $fnc1);
